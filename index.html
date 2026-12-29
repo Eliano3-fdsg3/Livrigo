@@ -68,8 +68,8 @@ header button{width:auto;min-height:38px;padding:6px 12px;margin:0;font-size:13p
 // CONFIGURATION SUPABASE (REMPLACEZ PAR VOS VRAIES CLÉS)
 // Supabase > Project Settings > API (jamais la clé service_role !)
 // ============================================================
-const URL_SB = 'https://VOTRE-PROJET.supabase.co';
-const CLE    = 'VOTRE_CLE_ANON';
+const URL_SB = 'https://zahmjdayirczcaawebvf.supabase.co';
+const CLE    = 'sb_publishable_o-VDhHOCSLtNcYEalzDGQQ_-L94z5rH';
 
 const estConfigure = !URL_SB.includes('VOTRE-PROJET') && !CLE.includes('VOTRE_CLE_ANON');
 const sb = estConfigure ? supabase.createClient(URL_SB, CLE) : null;
