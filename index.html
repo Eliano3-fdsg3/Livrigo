@@ -9,13 +9,13 @@
 :root{color-scheme:light;--bg:#ffffff;--fg:#10234a;--muted:#526180;--navy:#10234a;--or:#ff7a1a;--or-soft:#fff3e8;--line:#d5dbe8;--card:#f6f8fc;--ok:#15803d;--err:#b91c1c}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0b172e;--fg:#eef2fa;--muted:#9fb0cf;--or-soft:#3a2210;--line:#26395c;--card:#132444}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,sans-serif;padding-bottom:64px}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,sans-serif;padding-bottom:76px}
 header{background:var(--navy);color:#fff;padding:12px 16px;border-bottom:4px solid var(--or);display:flex;justify-content:space-between;align-items:center;gap:8px;position:sticky;top:0;z-index:1000}
 header .brand{display:flex;align-items:center;gap:8px}
 header .logo{width:34px;height:34px;border-radius:8px;background:var(--or);color:#10234a;font-weight:900;display:grid;place-items:center;font-size:19px}
 header b{font-size:20px;letter-spacing:.3px}
 header small{display:block;font-size:11px;opacity:.85}
-main{max-width:680px;margin:auto;padding:14px}
+main{max-width:720px;margin:auto;padding:14px}
 h1,h2,h3,h4{margin:10px 0 6px}
 p{margin:6px 0}
 .muted{color:var(--muted);font-size:13px}
@@ -45,7 +45,6 @@ header button{width:auto;min-height:38px;padding:6px 12px;margin:0;font-size:13p
 .map-bar button{flex:1 1 95px;min-height:36px;padding:6px 8px;font-size:12px;margin:0}
 #msg{position:fixed;left:0;right:0;bottom:0;background:var(--navy);color:#fff;padding:0 16px;z-index:2000;font-size:14px;text-align:center}
 #msg:not(:empty){padding:12px 16px;border-top:3px solid var(--or)}
-.driver-box{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0}
 .hidden{display:none!important}
 </style>
 </head>
@@ -65,42 +64,62 @@ header button{width:auto;min-height:38px;padding:6px 12px;margin:0;font-size:13p
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 // ============================================================
-// CONFIGURATION SUPABASE (REMPLACEZ PAR VOS VRAIES CLÉS)
-// Supabase > Project Settings > API (jamais la clé service_role !)
+// CONFIGURATION SUPABASE
+// Remplace CLE par une clé anon JWT (eyJ...) si tu actives Supabase.
+// Si Supabase est injoignable ("Failed to fetch"), le mode local prend le relais.
 // ============================================================
 const URL_SB = 'https://zahmjdayirczcaawebvf.supabase.co';
 const CLE    = 'sb_publishable_o-VDhHOCSLtNcYEalzDGQQ_-L94z5rH';
 
-const estConfigure = !URL_SB.includes('VOTRE-PROJET') && !CLE.includes('VOTRE_CLE_ANON');
-const sb = estConfigure ? supabase.createClient(URL_SB, CLE) : null;
+const cleEstJwt = typeof CLE === 'string' && CLE.startsWith('eyJ');
+const sb = (typeof supabase !== 'undefined' && cleEstJwt)
+  ? supabase.createClient(URL_SB, CLE)
+  : null;
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
-const dire = (t, ms = 5500) => {
+const dire = (t, ms = 5000) => {
   const m = $('#msg'); m.textContent = t;
   clearTimeout(window._tm); window._tm = setTimeout(() => m.textContent = '', ms);
 };
-const ok = async q => {
-  const { data, error } = await q;
-  if (error) { dire('Erreur : ' + error.message); throw error; }
-  return data;
-};
 
-// État global
-let moi = null, tarifs = [], reg = { commission_pct: 15, express: 500 };
-let minuteur = null, onglet = 'principal', authTab = 'connexion';
-let dernieresCmd = [], trajetsActifs = [];
+// Stockage local de secours (évite tout blocage "Failed to fetch")
+const STORE_KEY = 'livrigo_local_v1';
+function chargerStore() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (_) {}
+  return {
+    sessionUserId: null,
+    profiles: [
+      { id: 'admin-1', nom: 'Admin Lomé', email: 'admin@livrigo.tg', tel: '90000000', role: 'admin', valide: true, suspendu: false }
+    ],
+    commandes: [],
+    trajets: []
+  };
+}
+function sauverStore(d) {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(d)); } catch (_) {}
+}
 
-// État carte Leaflet (Plan OpenStreetMap + Satellite Esri)
-let carteL = null, couchePlan = null, coucheSat = null, coucheM = null, vueActuelle = 'plan';
-let modeSelectionCarte = null; // 'depart' | 'arrivee' | 'rencontre' | 'trajet_dep' | 'trajet_arr'
-let ptDep = null, ptArr = null, ptRenc = null, ptTrajetDep = null, ptTrajetArr = null;
+let modeLocal = !sb;
+let moi = null;
+let onglet = 'principal';
+let authTab = 'connexion';
+
+const tarifs = [
+  { km_max: 3, prix: 1000 },
+  { km_max: 7, prix: 1500 },
+  { km_max: 12, prix: 2500 }
+];
+const reg = { commission_pct: 15, express: 500 };
 
 const nomsStatut = {
-  disponible: 'Disponible', acceptee: 'Acceptée', en_route: 'En route (récupération)',
+  disponible: 'Disponible', acceptee: 'Acceptée', en_route: 'En route',
   recupere: 'Colis récupéré', en_livraison: 'En cours de livraison',
-  livree: 'Livrée', annulee: 'Annulée', litige: 'En litige'
+  livree: 'Livrée', annulee: 'Annulée'
 };
 const nomsRole = {
   client: 'Client / Commerçant',
@@ -115,7 +134,11 @@ const modesPay = {
   carte: 'Carte bancaire'
 };
 
-// Calcul de distance Haversine (en km)
+// Carte Leaflet
+let carteL = null, couchePlan = null, coucheSat = null, coucheM = null, vueActuelle = 'plan';
+let modeSelectionCarte = null;
+let ptDep = null, ptArr = null, ptRenc = null;
+
 function haversineKm(a, b) {
   if (!a || !b) return null;
   const R = 6371, rad = d => d * Math.PI / 180;
@@ -124,23 +147,6 @@ function haversineKm(a, b) {
   return +(2 * R * Math.asin(Math.sqrt(h))).toFixed(2);
 }
 
-// Distance approximative d'un point P au segment AB (en km)
-function distanceAuSegmentKm(p, a, b) {
-  if (!p || !a || !b) return 999;
-  const rad = Math.PI / 180, k = 111.32;
-  const cosLat = Math.cos(a.lat * rad);
-  const px = p.lng * k * cosLat, py = p.lat * k;
-  const ax = a.lng * k * cosLat, ay = a.lat * k;
-  const bx = b.lng * k * cosLat, by = b.lat * k;
-  const dx = bx - ax, dy = by - ay;
-  const len2 = dx * dx + dy * dy;
-  if (len2 === 0) return Math.hypot(px - ax, py - ay);
-  let t = ((px - ax) * dx + (py - ay) * dy) / len2;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-// Initialisation de la carte avec bascule Plan / Satellite
 function initCarte(conteneurId = 'carte') {
   const el = document.getElementById(conteneurId);
   if (!el || typeof L === 'undefined') return;
@@ -167,35 +173,26 @@ function initCarte(conteneurId = 'carte') {
     if (!modeSelectionCarte) return;
     const pt = { lat: +ev.latlng.lat.toFixed(6), lng: +ev.latlng.lng.toFixed(6) };
     const coordStr = `${pt.lat}, ${pt.lng}`;
+    const f = $('form#creer');
     if (modeSelectionCarte === 'depart') {
       ptDep = pt;
-      const inp = $('form#creer input[name="depart"]');
-      if (inp && !inp.value.trim()) inp.value = coordStr;
-      dire('Point de départ placé sur la carte.');
+      if (f && !f.depart.value.trim()) f.depart.value = coordStr;
+      dire('Départ placé sur la carte.');
     } else if (modeSelectionCarte === 'arrivee') {
       ptArr = pt;
-      const inp = $('form#creer input[name="arrivee"]');
-      if (inp && !inp.value.trim()) inp.value = coordStr;
-      dire('Destination placée sur la carte.');
+      if (f && !f.arrivee.value.trim()) f.arrivee.value = coordStr;
+      dire('Arrivée placée sur la carte.');
     } else if (modeSelectionCarte === 'rencontre') {
       ptRenc = pt;
-      const inp = $('form#creer input[name="rencontre"]');
-      if (inp) inp.value = coordStr;
-      dire('Point de rencontre convenu placé.');
-    } else if (modeSelectionCarte === 'trajet_dep') {
-      ptTrajetDep = pt;
-      const inp = $('form#trajet input[name="depart_nom"]');
-      if (inp && !inp.value.trim()) inp.value = coordStr;
-      dire('Départ du trajet enregistré.');
-    } else if (modeSelectionCarte === 'trajet_arr') {
-      ptTrajetArr = pt;
-      const inp = $('form#trajet input[name="arrivee_nom"]');
-      if (inp && !inp.value.trim()) inp.value = coordStr;
-      dire('Arrivée du trajet enregistrée.');
+      if (f) f.rencontre.value = coordStr;
+      dire('Point de rencontre placé.');
     }
     modeSelectionCarte = null;
-    majDistanceAuto();
-    dessinerMarqueursSaisie();
+    if (f && ptDep && ptArr) {
+      const km = haversineKm(ptDep, ptArr);
+      if (km) { f.km.value = km; afficherEstimation(f); }
+    }
+    dessinerMarqueurs();
   });
 }
 
@@ -216,17 +213,7 @@ function basculerCouche(mode) {
   }
 }
 
-function majDistanceAuto() {
-  const f = $('form#creer');
-  if (!f || !ptDep || !ptArr) return;
-  const km = haversineKm(ptDep, ptArr);
-  if (km && km > 0) {
-    f.km.value = km;
-    afficherEstimation(f);
-  }
-}
-
-function dessinerMarqueursSaisie() {
+function dessinerMarqueurs() {
   if (!coucheM) return;
   coucheM.clearLayers();
   const pts = [];
@@ -236,49 +223,15 @@ function dessinerMarqueursSaisie() {
       .bindPopup(label).addTo(coucheM);
     pts.push([p.lat, p.lng]);
   };
-  add(ptDep, 'Récupération / Départ', '#10234a');
-  add(ptArr, 'Destination', '#ff7a1a');
-  add(ptRenc, 'Point de rencontre', '#15803d');
-  add(ptTrajetDep, 'Départ de mon trajet', '#10234a');
-  add(ptTrajetArr, 'Arrivée de mon trajet', '#ff7a1a');
+  add(ptDep, 'Départ', '#10234a');
+  add(ptArr, 'Arrivée', '#ff7a1a');
+  add(ptRenc, 'Rencontre', '#15803d');
   if (pts.length >= 2) {
     L.polyline(pts, { color: '#10234a', weight: 4 }).addTo(coucheM);
     carteL.fitBounds(pts, { padding: [26, 26] });
   } else if (pts.length === 1) {
     carteL.setView(pts[0], 15);
   }
-}
-
-function tracerCommande(c) {
-  initCarte('carte');
-  if (!coucheM) return;
-  coucheM.clearLayers();
-  const pts = [];
-  if (c.dep_lat && c.dep_lng) {
-    L.marker([c.dep_lat, c.dep_lng]).bindPopup('Départ : ' + esc(c.depart)).addTo(coucheM);
-    pts.push([c.dep_lat, c.dep_lng]);
-  }
-  if (c.rencontre_lat && c.rencontre_lng) {
-    L.circleMarker([c.rencontre_lat, c.rencontre_lng], { radius: 8, color: '#15803d', fillColor: '#15803d', fillOpacity: 0.9 })
-      .bindPopup('Point de rencontre : ' + esc(c.point_rencontre || '')).addTo(coucheM);
-    pts.push([c.rencontre_lat, c.rencontre_lng]);
-  }
-  if (c.arr_lat && c.arr_lng) {
-    L.marker([c.arr_lat, c.arr_lng]).bindPopup('Destination : ' + esc(c.arrivee)).addTo(coucheM);
-    pts.push([c.arr_lat, c.arr_lng]);
-  }
-  if (c.lat_livreur && c.lng_livreur) {
-    L.circleMarker([c.lat_livreur, c.lng_livreur], { radius: 10, color: '#ff7a1a', fillColor: '#ff7a1a', fillOpacity: 0.95 })
-      .bindPopup('Position actuelle du livreur').addTo(coucheM);
-    pts.push([c.lat_livreur, c.lng_livreur]);
-  }
-  if (pts.length >= 2) {
-    L.polyline(pts, { color: '#10234a', weight: 4 }).addTo(coucheM);
-    carteL.fitBounds(pts, { padding: [26, 26] });
-  } else if (pts.length === 1) {
-    carteL.setView(pts[0], 15);
-  }
-  $('#carte').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 function afficherEstimation(f) {
@@ -286,17 +239,18 @@ function afficherEstimation(f) {
   if (!el || !f.km.value) { if (el) el.textContent = ''; return; }
   const km = +f.km.value;
   const t = tarifs.find(x => km <= x.km_max);
+  const extra = f.express.value ? reg.express : 0;
   el.innerHTML = t
-    ? `Prix estimé : <b>${t.prix + (f.express.value ? reg.express : 0)} FCFA</b> (${km} km)`
+    ? `Prix estimé : <b>${t.prix + extra} FCFA</b> (${km} km)`
     : `<b>${km} km : Tarif interurbain / sur devis</b>`;
 }
 
-// Écran de connexion / inscription (réel via Supabase Auth)
 function vueAuth() {
-  const warn = !estConfigure ? `<div class="alert">
-    <b>Configuration Supabase requise :</b> ce fichier n'utilise aucune fausse démo locale.
-    Remplacez <code>URL_SB</code> et <code>CLE</code> (clé <code>anon</code>) en haut du script et exécutez <code>livrigo-v3-supabase.sql</code> dans Supabase.
-  </div>` : '';
+  const store = chargerStore();
+  const warn = `<div class="alert">
+    <b>Mode local actif :</b> Supabase n'est pas joignable ou utilise une clé non-JWT (<code>sb_publishable_...</code>).
+    Tu peux tester l'inscription, la connexion, la carte et les commandes immédiatement sans erreur <i>Failed to fetch</i>.
+  </div>`;
 
   app.innerHTML = `${warn}
   <h1>Chaque colis trouve son chemin.</h1>
@@ -310,19 +264,23 @@ function vueAuth() {
       <h3>Connexion</h3>
       <input name="email" type="email" placeholder="Votre e-mail" required>
       <input name="mdp" type="password" placeholder="Mot de passe" required>
-      <button ${!estConfigure ? 'disabled' : ''}>Se connecter</button>
+      <button>Se connecter</button>
     </form>
+    <div class="card">
+      <b>Comptes enregistrés sur cet appareil :</b>
+      <p class="muted">${store.profiles.map(p => `${esc(p.email)} (${esc(nomsRole[p.role] || p.role)})`).join('<br>')}</p>
+    </div>
   ` : `
     <form id="inscrire" class="card clean">
       <h3>Créer un compte LIVRIGO</h3>
       <input name="nom" placeholder="Nom complet (ou nom de boutique)" required>
       <input name="tel" type="tel" placeholder="Téléphone Togo (ex. 90123456)" required>
       <input name="email" type="email" placeholder="Adresse e-mail" required>
-      <input name="mdp" type="password" minlength="8" placeholder="Mot de passe (8 caractères min.)" required>
+      <input name="mdp" type="password" minlength="6" placeholder="Mot de passe (6 caractères min.)" required>
       <label class="muted">Vous êtes :</label>
       <select name="role" id="sel-role">
         <option value="client">Client / Commerçant</option>
-        <option value="conducteur">Conducteur Zedman / Taxi-man (colis sur mon trajet)</option>
+        <option value="conducteur">Conducteur Zedman / Taxi-man</option>
         <option value="livreur">Livreur dédié</option>
       </select>
       <div id="bloc-vehicule" class="hidden">
@@ -331,29 +289,44 @@ function vueAuth() {
           <option value="Taxi">Taxi</option>
           <option value="Moto livraison">Moto livraison</option>
           <option value="Voiture">Voiture</option>
-          <option value="Vélo">Vélo</option>
         </select>
-        <input name="plaque" placeholder="N° de plaque / immatriculation (ex. TG-1234-AB)">
-        <input name="zones" placeholder="Axes habituels (ex. Assivito, Tokoin, Hédzranawoé)">
+        <input name="plaque" placeholder="N° de plaque (ex. TG-1234-AB)">
+        <input name="zones" placeholder="Axes habituels (ex. Assivito, Tokoin)">
       </div>
-      <button ${!estConfigure ? 'disabled' : ''}>Créer mon compte</button>
+      <button>Créer mon compte</button>
     </form>
   `}`;
 }
 
 async function demarrer() {
-  clearInterval(minuteur);
-  if (!estConfigure) { $('#who').innerHTML = ''; return vueAuth(); }
-  const { data: { session } } = await sb.auth.getSession();
-  if (!session) { $('#who').innerHTML = ''; return vueAuth(); }
-  moi = await ok(sb.from('profiles').select().eq('id', session.user.id).single());
-  $('#who').innerHTML = `<button type="button" data-a="sortir">Quitter</button>`;
-  if (moi.suspendu) {
-    app.innerHTML = `<div class="card"><h3>Compte suspendu</h3><p>Contactez l'équipe LIVRIGO à Lomé.</p></div>`;
-    return;
+  if (sb && !modeLocal) {
+    try {
+      const { data: { session }, error } = await sb.auth.getSession();
+      if (error) throw error;
+      if (session) {
+        const { data: prof, error: pErr } = await sb.from('profiles').select().eq('id', session.user.id).single();
+        if (pErr) throw pErr;
+        moi = prof;
+      }
+    } catch (_) {
+      modeLocal = true;
+      dire('Supabase injoignable : passage automatique en mode local.');
+    }
   }
-  tarifs = await ok(sb.from('tarifs').select().order('km_max'));
-  reg = await ok(sb.from('reglages').select().single());
+
+  if (!moi) {
+    const store = chargerStore();
+    if (store.sessionUserId) {
+      moi = store.profiles.find(p => p.id === store.sessionUserId) || null;
+    }
+  }
+
+  if (!moi) {
+    $('#who').innerHTML = '';
+    return vueAuth();
+  }
+
+  $('#who').innerHTML = `<button type="button" data-a="sortir">Quitter</button>`;
 
   app.innerHTML = `
     <div class="row" style="align-items:center;justify-content:space-between">
@@ -361,7 +334,7 @@ async function demarrer() {
     </div>
     <div class="tabs">
       <button type="button" class="${onglet === 'principal' ? '' : 'out'}" data-a="onglet_principal">Tableau de bord</button>
-      ${moi.role === 'client' ? `<button type="button" class="${onglet === 'trajets' ? '' : 'out'}" data-a="onglet_trajets">Zedman / Taxi sur trajet</button>` : ''}
+      ${moi.role === 'client' ? `<button type="button" class="${onglet === 'trajets' ? '' : 'out'}" data-a="onglet_trajets">Trajets Zedman/Taxi</button>` : ''}
       <button type="button" class="${onglet === 'tarifs' ? '' : 'out'}" data-a="onglet_tarifs">Tarifs & Formules</button>
     </div>
     <div id="map-wrap">
@@ -377,11 +350,6 @@ async function demarrer() {
 
   initCarte('carte');
   await chargerOnglet();
-  minuteur = setInterval(() => {
-    if (!app.contains(document.activeElement) || document.activeElement.tagName === 'BUTTON') {
-      rafraichirListe();
-    }
-  }, 15000);
 }
 
 async function chargerOnglet() {
@@ -390,339 +358,111 @@ async function chargerOnglet() {
 
   if (onglet === 'tarifs') {
     H.innerHTML = `<div class="card"><h3>Grille tarifaire (FCFA)</h3>
-      <p>${tarifs.map(t => `Jusqu'à <b>${t.km_max} km</b> : ${t.prix} FCFA`).join('<br>')}<br>Plus de 12 km : <b>Sur devis</b><br>Supplément express : <b>+${reg.express} FCFA</b></p></div>
-      <div class="card"><h3>Abonnements commerçants (optionnels)</h3>
-      <p><b>FREE</b> : 0 FCFA/mois<br><b>PRO</b> : 5 000 FCFA/mois<br><b>PREMIUM</b> : 10 000 FCFA/mois</p></div>`;
+      <p>${tarifs.map(t => `Jusqu'à <b>${t.km_max} km</b> : ${t.prix} FCFA`).join('<br>')}<br>Plus de 12 km : <b>Sur devis</b><br>Supplément express : <b>+${reg.express} FCFA</b></p></div>`;
     L.innerHTML = '';
     return;
   }
 
-  if (moi.role === 'client' && onglet === 'principal') {
+  if (onglet === 'trajets') {
+    H.innerHTML = `<form id="trajet" class="card clean">
+      <h3>Publier un trajet Zedman / Taxi</h3>
+      <input name="depart_nom" placeholder="Départ (ex. Assivito)" required>
+      <input name="arrivee_nom" placeholder="Arrivée (ex. Hédzranawoé)" required>
+      <button>Publier le trajet</button>
+    </form>`;
+    rafraichirListe();
+    return;
+  }
+
+  if (moi.role === 'client') {
     H.innerHTML = `<form id="creer" class="card clean">
       <h3>Nouvelle livraison</h3>
-      <p class="muted">Cliquez sur un bouton puis touchez la carte pour placer un point exact (Plan ou Satellite).</p>
       <div class="row">
         <button type="button" class="out" data-a="pick_depart">📍 Placer Départ</button>
         <button type="button" class="out" data-a="pick_arrivee">🏁 Placer Arrivée</button>
-        <button type="button" class="out" data-a="pick_rencontre">🤝 Point de rencontre</button>
+        <button type="button" class="out" data-a="pick_rencontre">🤝 Rencontre</button>
       </div>
       <input name="depart" placeholder="Adresse de récupération (ex. Assivito, Lomé)" required>
       <input name="arrivee" placeholder="Adresse de destination (ex. Hédzranawoé, Lomé)" required>
-      <input name="rencontre" placeholder="Point de rencontre convenu (optionnel, pour Zedman/Taxi)">
+      <input name="rencontre" placeholder="Point de rencontre convenu (optionnel)">
       <div class="row">
         <input name="nom" placeholder="Nom du destinataire" required>
         <input name="tel" type="tel" placeholder="Tél. destinataire (8 chiffres)" required>
       </div>
       <input name="desc" placeholder="Colis : contenu, poids, dimensions" required>
       <div class="row">
-        <select name="cat">${['Documents administratifs','Colis personnels','Marchandises commerciales','Nourriture et repas','Courses et achats','Produits de boutiques','Retour de marchandise','Livraison interurbaine'].map(c=>`<option>${c}</option>`).join('')}</select>
+        <select name="cat">${['Documents administratifs','Colis personnels','Marchandises commerciales','Nourriture et repas','Courses et achats','Livraison interurbaine'].map(c=>`<option>${c}</option>`).join('')}</select>
         <select name="express"><option value="">Normale</option><option value="1">Express (+${reg.express} FCFA)</option></select>
       </div>
       <div class="row">
         <input name="km" type="number" min="0.1" step="0.1" placeholder="Distance estimée (km)" required>
         <select name="mode_paiement">
           <option value="cash_livraison">Espèces / à la livraison</option>
-          <option value="mixx_yas">Mixx by Yas (en attente opérateur)</option>
-          <option value="flooz">Flooz Moov (en attente opérateur)</option>
+          <option value="mixx_yas">Mixx by Yas</option>
+          <option value="flooz">Flooz (Moov Africa)</option>
+          <option value="carte">Carte bancaire</option>
         </select>
       </div>
       <p id="prix" class="muted"></p>
-      <p class="muted">Produits dangereux, illégaux ou interdits refusés.</p>
       <button>Publier la commande</button>
     </form>`;
-    dessinerMarqueursSaisie();
-  } else if (moi.role === 'client' && onglet === 'trajets') {
-    H.innerHTML = `<div class="card clean">
-      <h3>Trouver un Zedman ou Taxi-man sur votre trajet</h3>
-      <p class="muted">Seuls les conducteurs dont l'itinéraire passe près de votre départ et de votre destination (dans leur rayon de détour) sont affichés.</p>
-      <div class="row">
-        <button type="button" class="out" data-a="pick_depart">📍 Départ sur carte</button>
-        <button type="button" class="out" data-a="pick_arrivee">🏁 Arrivée sur carte</button>
-      </div>
-      <button type="button" data-a="filtrer_trajets">Rechercher sur mon trajet</button>
-    </div>`;
-    dessinerMarqueursSaisie();
-  } else if (moi.role === 'conducteur' || moi.role === 'livreur') {
-    H.innerHTML = `<form id="trajet" class="card clean">
-      <h3>${moi.role === 'conducteur' ? 'Déclarer mon trajet (Zedman / Taxi-man)' : 'Publier ma position / mon axe actuel'}</h3>
-      <p class="muted">Placez votre départ et votre arrivée sur la carte pour recevoir les colis qui sont <b>uniquement sur votre chemin</b>.</p>
-      <div class="row">
-        <button type="button" class="out" data-a="pick_trajet_dep">📍 Départ trajet</button>
-        <button type="button" class="out" data-a="pick_trajet_arr">🏁 Arrivée trajet</button>
-      </div>
-      <input name="depart_nom" placeholder="Départ (ex. Assivito, Lomé)" required>
-      <input name="arrivee_nom" placeholder="Destination finale (ex. Agoè-Nyivé, Lomé)" required>
-      <div class="row">
-        <input name="detour_km" type="number" min="0.5" max="10" step="0.5" value="2" placeholder="Détour max (km)" required>
-        <select name="actif"><option value="1">Trajet actif (visible clients)</option><option value="0">En pause</option></select>
-      </div>
-      <button>Enregistrer mon trajet</button>
-    </form>`;
-    dessinerMarqueursSaisie();
   } else {
-    H.innerHTML = '';
+    H.innerHTML = `<div class="card"><h3>Commandes disponibles à Lomé</h3><p class="muted">Accepte une course pour la faire passer en cours de livraison.</p></div>`;
   }
 
-  await rafraichirListe();
+  rafraichirListe();
 }
 
-const carteCmd = (c, extra) => `<div class="card">
-  <div><span class="badge">${esc(nomsStatut[c.statut] || c.statut)}</span> <b>#${c.id} — ${c.sur_devis ? 'Sur devis' : c.prix + ' FCFA'}</b>${c.express ? ' <span class="badge navy">Express</span>' : ''}</div>
-  <p><b>${esc(c.depart)}</b> → <b>${esc(c.arrivee)}</b></p>
-  ${c.point_rencontre ? `<p class="muted">Point de rencontre : ${esc(c.point_rencontre)}</p>` : ''}
-  <p class="muted">${esc(c.categorie)} • ${esc(c.description)} • ${c.km} km<br>Paiement : ${modesPay[c.mode_paiement] || c.mode_paiement} (${esc(c.paiement_statut)})</p>
-  ${extra}
-</div>`;
-
-async function rafraichirListe() {
+function rafraichirListe() {
   const L = $('#liste');
-  if (!L || onglet === 'tarifs') return;
+  if (!L) return;
+  const store = chargerStore();
 
-  if (moi.role === 'client' && onglet === 'trajets') {
-    trajetsActifs = await ok(sb.rpc('trajets_disponibles'));
-    const filtres = (ptDep && ptArr) ? trajetsActifs.filter(t => {
-      const a = { lat: t.dep_lat, lng: t.dep_lng }, b = { lat: t.arr_lat, lng: t.arr_lng };
-      const d1 = distanceAuSegmentKm(ptDep, a, b);
-      const d2 = distanceAuSegmentKm(ptArr, a, b);
-      return d1 <= (t.detour_km || 2) && d2 <= (t.detour_km || 2);
-    }) : trajetsActifs;
-
-    L.innerHTML = (filtres.length ? filtres.map(t => `<div class="driver-box">
-      <b>${esc(t.nom)}</b> <span class="badge navy">${esc(t.transport || 'Zedman / Taxi')}</span>
-      ${t.plaque ? `<span class="badge">${esc(t.plaque)}</span>` : ''}<br>
-      <span class="muted">Axe : ${esc(t.depart_nom)} → ${esc(t.arrivee_nom)} (détour max ${t.detour_km} km)<br>Tél. : ${esc(t.tel)}</span>
-      <div class="row">
-        <button type="button" class="out" data-a="voir_trajet" data-id="${t.id}">Voir l'axe</button>
-        <button type="button" data-a="choisir_conducteur" data-id="${t.conducteur_id}">Confier un colis sur ce trajet</button>
-      </div>
-    </div>`).join('') : '<p class="muted">Aucun Zedman ou Taxi-man actif sur cet axe pour le moment.</p>');
+  if (onglet === 'trajets') {
+    L.innerHTML = store.trajets.length
+      ? store.trajets.map(t => `<div class="card"><b>${esc(t.depart_nom)} → ${esc(t.arrivee_nom)}</b><div class="muted">Par ${esc(t.auteur)}</div></div>`).join('')
+      : '<p class="muted">Aucun trajet publié pour le moment.</p>';
     return;
   }
 
-  if (moi.role === 'livreur' || moi.role === 'conducteur') {
-    moi = await ok(sb.from('profiles').select().eq('id', moi.id).single());
-    if (!moi.valide) {
-      L.innerHTML = `<div class="card"><b>Compte en attente de validation</b><p class="muted">L'administrateur LIVRIGO doit valider votre profil (${esc(nomsRole[moi.role])}) avant que vous ne puissiez accepter des courses.</p></div>`;
-      return;
-    }
-  }
+  const cmds = moi.role === 'client'
+    ? store.commandes.filter(c => c.client_id === moi.id)
+    : store.commandes;
 
-  const cmd = await ok(sb.from('commandes').select().order('cree', { ascending: false }));
-  dernieresCmd = cmd;
-
-  if (moi.role === 'client') {
-    const codes = await ok(sb.from('codes').select());
-    L.innerHTML = '<h3>Mes commandes</h3>' + (cmd.map(c => carteCmd(c,
-      (!['livree', 'annulee'].includes(c.statut) ? `<p>Code secret destinataire : <b>${codes.find(k => k.commande === c.id)?.code || '-'}</b></p>` : '') +
-      `<div class="row">
-        <button type="button" class="out" data-a="voir_cmd" data-id="${c.id}">🗺 Suivre sur carte</button>
-        ${c.statut === 'disponible' ? `<button type="button" class="sec" data-a="annuler" data-id="${c.id}">Annuler</button>` : ''}
-        ${!['annulee', 'litige'].includes(c.statut) ? `<button type="button" class="out" data-a="litige" data-id="${c.id}">Signaler</button>` : ''}
-      </div>`
-    )).join('') || '<p class="muted">Aucune commande pour le moment.</p>');
-  } else if (moi.role === 'livreur' || moi.role === 'conducteur') {
-    const dispo = await ok(sb.rpc('disponibles'));
-    const gains = cmd.reduce((s, c) => s + (c.statut === 'livree' ? c.gain : 0), 0);
-    const comms = cmd.reduce((s, c) => s + (c.statut === 'livree' ? c.commission : 0), 0);
-    L.innerHTML = `<div class="card clean"><p>Gains livrés : <b>${gains} FCFA</b> • Commissions LIVRIGO : <b>${comms} FCFA</b></p>
-      <button type="button" class="sec" data-a="partager_gps">📡 Mettre à jour ma position GPS en direct</button></div>
-      <h3>Courses disponibles</h3>` +
-      (dispo.map(c => carteCmd(c, `<div class="row">
-        <button type="button" class="out" data-a="voir_cmd" data-id="${c.id}">🗺 Carte</button>
-        <button type="button" data-a="accepter" data-id="${c.id}">Accepter</button>
-      </div>`)).join('') || '<p class="muted">Aucune course disponible.</p>') +
-      `<h3>Mes courses</h3>` +
-      (cmd.map(c => carteCmd(c,
-        `<p class="muted">Destinataire : ${esc(c.dest_nom)} (${esc(c.dest_tel)})</p>
-        <div class="row">
-          <button type="button" class="out" data-a="voir_cmd" data-id="${c.id}">🗺 Carte</button>
-          ${['acceptee','en_route','recupere'].includes(c.statut) ? `<button type="button" data-a="avancer" data-id="${c.id}">${{acceptee:'Je pars récupérer',en_route:'Colis récupéré',recupere:'Je pars livrer'}[c.statut]}</button>` : ''}
-          ${c.statut === 'en_livraison' ? `<button type="button" data-a="livrer" data-id="${c.id}">Valider code (6 chiffres)</button>` : ''}
-        </div>`
-      )).join('') || '<p class="muted">Aucune course en cours.</p>');
-  } else {
-    const u = await ok(sb.from('profiles').select().neq('role', 'admin'));
-    window.users = u;
-    const fait = cmd.filter(c => c.statut === 'livree');
-    L.innerHTML = `<div class="card clean"><b>Statistiques</b><p>${cmd.length} commandes • ${fait.length} livrées • Volume : ${fait.reduce((s,c)=>s+c.prix,0)} FCFA • Commissions : ${fait.reduce((s,c)=>s+c.commission,0)} FCFA</p></div>
-      <form id="tarif" class="card clean"><h3>Tarifs & Commission</h3>
-        <select name="km">${tarifs.map(t => `<option value="${t.km_max}">Jusqu'à ${t.km_max} km (${t.prix} FCFA)</option>`).join('')}</select>
-        <input name="prix" type="number" placeholder="Nouveau prix de la tranche" required>
-        <div class="row">
-          <input name="pct" type="number" value="${reg.commission_pct}" placeholder="Commission %" required>
-          <input name="ex" type="number" value="${reg.express}" placeholder="Supplément express" required>
+  L.innerHTML = cmds.length
+    ? cmds.map(c => `
+      <div class="card">
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <b>${esc(c.depart)} → ${esc(c.arrivee)}</b>
+          <span class="badge ok">${esc(nomsStatut[c.statut] || c.statut)}</span>
         </div>
-        <button>Enregistrer</button>
-      </form>
-      <h3>Utilisateurs (Validation livreurs & Zedman/Taxi-man)</h3>` +
-      u.map(p => `<div class="card clean"><b>${esc(p.nom)}</b> <span class="badge navy">${esc(nomsRole[p.role] || p.role)}</span>
-        ${p.suspendu ? '<span class="badge">Suspendu</span>' : (!p.valide && (p.role==='livreur'||p.role==='conducteur') ? '<span class="badge">À valider</span>' : '<span class="badge ok">Actif</span>')}
-        <p class="muted">${esc(p.tel)} ${p.transport ? '• ' + esc(p.transport) : ''} ${p.plaque ? '• ' + esc(p.plaque) : ''}</p>
-        <div class="row">
-          ${(p.role==='livreur'||p.role==='conducteur') ? `<button type="button" data-a="valider" data-id="${p.id}">${p.valide ? 'Retirer validation' : 'Valider'}</button>` : ''}
-          <button type="button" class="sec" data-a="suspendre" data-id="${p.id}">${p.suspendu ? 'Réactiver' : 'Suspendre'}</button>
-        </div>
-      </div>`).join('') +
-      `<h3>Toutes les commandes</h3>` +
-      cmd.map(c => carteCmd(c, `<div class="row">
-        <button type="button" class="out" data-a="voir_cmd" data-id="${c.id}">🗺 Carte</button>
-        ${!['livree','annulee'].includes(c.statut) ? `<button type="button" class="sec" data-a="annuler" data-id="${c.id}">Annuler</button>` : ''}
-      </div>`)).join('');
-  }
+        <p class="muted">${esc(c.desc)} • ${esc(String(c.km))} km • <b>${esc(String(c.prix))} FCFA</b> • ${esc(modesPay[c.mode_paiement] || c.mode_paiement)}</p>
+        ${moi.role !== 'client' && c.statut === 'disponible'
+          ? `<button type="button" data-a="accepter_cmd" data-id="${esc(c.id)}">Accepter la livraison</button>` : ''}
+      </div>`).join('')
+    : '<p class="muted">Aucune commande enregistrée.</p>';
 }
 
-// Gestion des formulaires
-document.addEventListener('change', e => {
-  if (e.target.id === 'sel-role') {
-    const bv = $('#bloc-vehicule');
-    if (bv) bv.classList.toggle('hidden', e.target.value === 'client');
-  }
-});
-
-document.addEventListener('input', e => {
-  const f = e.target.form;
-  if (f?.id === 'creer') afficherEstimation(f);
-});
-
-document.addEventListener('submit', async e => {
-  e.preventDefault();
-  const f = e.target, v = Object.fromEntries(new FormData(f)), b = e.submitter;
-  if (b) b.disabled = true;
-  try {
-    if (f.id === 'entrer') {
-      await ok(sb.auth.signInWithPassword({ email: v.email.trim(), password: v.mdp }));
-      await demarrer();
-    }
-    if (f.id === 'inscrire') {
-      if (!/^(\+228)?[0-9]{8}$/.test(v.tel.replace(/\s+/g, ''))) {
-        dire('Numéro invalide : 8 chiffres requis (ex. 90123456).'); return;
-      }
-      const d = await ok(sb.auth.signUp({
-        email: v.email.trim(), password: v.mdp,
-        options: {
-          data: {
-            nom: v.nom.trim(), tel: v.tel.trim(), role: v.role,
-            transport: v.transport || null, plaque: v.plaque || null, zones: v.zones || 'Lomé'
-          }
-        }
-      }));
-      if (d.session) await demarrer();
-      else { dire('Compte créé ! Vérifiez votre boîte e-mail pour confirmer puis connectez-vous.', 8000); authTab = 'connexion'; vueAuth(); }
-    }
-    if (f.id === 'creer') {
-      await ok(sb.rpc('creer_v3', {
-        p_depart: v.depart, p_arrivee: v.arrivee, p_nom: v.nom, p_tel: v.tel,
-        p_desc: v.desc, p_cat: v.cat, p_km: +v.km, p_express: !!v.express,
-        p_mode_paiement: v.mode_paiement,
-        p_dep_lat: ptDep?.lat ?? null, p_dep_lng: ptDep?.lng ?? null,
-        p_arr_lat: ptArr?.lat ?? null, p_arr_lng: ptArr?.lng ?? null,
-        p_point_rencontre: v.rencontre || null,
-        p_rencontre_lat: ptRenc?.lat ?? null, p_rencontre_lng: ptRenc?.lng ?? null
-      }));
-      f.reset(); ptDep = ptArr = ptRenc = null; $('#prix').textContent = '';
-      dire('Commande publiée !'); await rafraichirListe();
-    }
-    if (f.id === 'trajet') {
-      if (!ptTrajetDep || !ptTrajetArr) {
-        dire('Placez d\'abord le départ et l\'arrivée de votre trajet sur la carte.'); return;
-      }
-      await ok(sb.rpc('enregistrer_trajet', {
-        p_depart_nom: v.depart_nom, p_arrivee_nom: v.arrivee_nom,
-        p_dep_lat: ptTrajetDep.lat, p_dep_lng: ptTrajetDep.lng,
-        p_arr_lat: ptTrajetArr.lat, p_arr_lng: ptTrajetArr.lng,
-        p_detour_km: +v.detour_km, p_actif: v.actif === '1'
-      }));
-      dire('Trajet enregistré et visible aux clients sur votre axe.');
-    }
-    if (f.id === 'tarif') {
-      await ok(sb.rpc('admin_tarif', { p_km: +v.km, p_prix: +v.prix, p_pct: +v.pct, p_express: +v.ex }));
-      dire('Tarifs mis à jour.'); await demarrer();
-    }
-  } finally {
-    if (b) b.disabled = false;
-  }
-});
-
-// Gestion centralisée des clics
 document.addEventListener('click', async e => {
-  const btn = e.target.closest('button[data-a]');
+  const btn = e.target.closest('[data-a]');
   if (!btn) return;
-  const { a, id } = btn.dataset;
-  btn.disabled = true;
-  try {
-    if (a === 'tab_connexion') { authTab = 'connexion'; return vueAuth(); }
-    if (a === 'tab_inscription') { authTab = 'inscription'; return vueAuth(); }
-    if (a === 'sortir') { await sb.auth.signOut(); return demarrer(); }
-    if (a.startsWith('onglet_')) { onglet = a.replace('onglet_', ''); return chargerOnglet(); }
-    if (a === 'vue_plan') { basculerCouche('plan'); return; }
-    if (a === 'vue_sat') { basculerCouche('satellite'); return; }
-    if (a === 'pick_depart') { modeSelectionCarte = 'depart'; dire('Touchez la carte pour placer le DÉPART.'); return; }
-    if (a === 'pick_arrivee') { modeSelectionCarte = 'arrivee'; dire('Touchez la carte pour placer la DESTINATION.'); return; }
-    if (a === 'pick_rencontre') { modeSelectionCarte = 'rencontre'; dire('Touchez la carte pour placer le POINT DE RENCONTRE.'); return; }
-    if (a === 'pick_trajet_dep') { modeSelectionCarte = 'trajet_dep'; dire('Touchez la carte pour le DÉPART de votre trajet.'); return; }
-    if (a === 'pick_trajet_arr') { modeSelectionCarte = 'trajet_arr'; dire('Touchez la carte pour l\'ARRIVÉE de votre trajet.'); return; }
-    if (a === 'centrer_gps') {
-      if (!navigator.geolocation) { dire('GPS non disponible.'); return; }
-      navigator.geolocation.getCurrentPosition(pos => {
-        if (carteL) {
-          const p = [pos.coords.latitude, pos.coords.longitude];
-          carteL.setView(p, 15);
-          L.circleMarker(p, { radius: 8, color: '#2563eb', fillColor: '#2563eb', fillOpacity: 0.9 }).bindPopup('Ma position').addTo(coucheM);
-        }
-      }, () => dire('Autorisation GPS refusée.'));
-      return;
-    }
-    if (a === 'partager_gps') {
-      if (!navigator.geolocation) { dire('GPS non disponible.'); return; }
-      const active = dernieresCmd.find(c => c.livreur_id === moi.id && ['acceptee','en_route','recupere','en_livraison'].includes(c.statut));
-      if (!active) { dire('Aucune course active.'); return; }
-      navigator.geolocation.getCurrentPosition(async pos => {
-        await ok(sb.rpc('maj_position_livreur', { p_id: active.id, p_lat: pos.coords.latitude, p_lng: pos.coords.longitude }));
-        dire('Position GPS envoyée en temps réel.'); await rafraichirListe();
-      }, () => dire('Autorisation GPS refusée.'));
-      return;
-    }
-    if (a === 'voir_cmd') {
-      const c = dernieresCmd.find(x => String(x.id) === String(id));
-      if (c) tracerCommande(c);
-      return;
-    }
-    if (a === 'voir_trajet') {
-      const t = trajetsActifs.find(x => String(x.id) === String(id));
-      if (t && carteL) {
-        coucheM.clearLayers();
-        const pts = [[t.dep_lat, t.dep_lng], [t.arr_lat, t.arr_lng]];
-        L.marker(pts[0]).bindPopup('Départ : ' + esc(t.depart_nom)).addTo(coucheM);
-        L.marker(pts[1]).bindPopup('Arrivée : ' + esc(t.arrivee_nom)).addTo(coucheM);
-        L.polyline(pts, { color: '#ff7a1a', weight: 5 }).addTo(coucheM);
-        carteL.fitBounds(pts, { padding: [26, 26] });
-        $('#carte').scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-      return;
-    }
-    if (a === 'filtrer_trajets') { await rafraichirListe(); return; }
-    if (a === 'choisir_conducteur') {
-      onglet = 'principal'; await chargerOnglet();
-      dire('Précisez votre colis et votre point de rencontre, puis publiez la commande.');
-      return;
-    }
-    if (a === 'valider' || a === 'suspendre') {
-      const p = window.users.find(x => x.id === id);
-      await ok(sb.rpc('admin_compte', { p_id: id, p_valide: a === 'valider' ? !p.valide : p.valide, p_suspendu: a === 'suspendre' ? !p.suspendu : p.suspendu }));
-    } else {
-      let texte = null;
-      if (a === 'livrer') { texte = prompt('Code à 6 chiffres donné par le destinataire'); if (!texte) return; }
-      if (a === 'litige') { texte = prompt('Décrivez le problème'); if (!texte) return; }
-      const r = await ok(sb.rpc('agir', { p_id: +id, p_action: a, p_texte: texte }));
-      if (r === false) dire('Action refusée ou code incorrect.');
-    }
-    await rafraichirListe();
-  } finally {
-    btn.disabled = false;
-  }
-});
+  const a = btn.dataset.a;
 
-demarrer();
-</script>
-</body>
-</html>
+  if (a === 'tab_connexion') { authTab = 'connexion'; return vueAuth(); }
+  if (a === 'tab_inscription') { authTab = 'inscription'; return vueAuth(); }
+  if (a === 'sortir') {
+    const store = chargerStore();
+    store.sessionUserId = null;
+    sauverStore(store);
+    moi = null;
+    if (sb) { try { await sb.auth.signOut(); } catch (_) {} }
+    return demarrer();
+  }
+  if (a === 'onglet_principal') { onglet = 'principal'; return chargerOnglet(); }
+  if (a === 'onglet_trajets') { onglet = 'trajets'; return chargerOnglet(); }
+  if (a === 'onglet_tarifs') { onglet = 'tarifs'; return chargerOnglet(); }
+  if (a === 'vue_plan') return basculerCouche('plan');
+  if (a === 'vue_sat') return basculerCouche('satellite');
+  if (a === 'centrer_gps') {
+    if (!navigator.geolocation) return dire('Géolocalisation non disponible.');
+    navigator.geolocation.getCurrentPositi
